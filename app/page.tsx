@@ -496,7 +496,7 @@ export default function Home() {
       if (cancelled) return;
       setData(nextData);
       setSettings(nextSettings);
-      localStorage.setItem("air-sea-active-project-v1", activeProjectId);
+      try { localStorage.setItem("air-sea-active-project-v1", activeProjectId); } catch { /* Project remains available in memory. */ }
       setLoadedProjectId(activeProjectId);
       setProjectLoaded(true);
     };

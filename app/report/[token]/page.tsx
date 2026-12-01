@@ -11,6 +11,7 @@ export default function PublicReportPage() {
   const [payload, setPayload] = useState<PublicSeoReportPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -40,9 +41,14 @@ export default function PublicReportPage() {
   if (!payload) return <main className="public-report-state"><div className="public-report-error"><span>!</span><h1>Không tìm thấy báo cáo</h1><p>Đường dẫn có thể chưa được xuất bản, đã hết hiệu lực hoặc nhập chưa chính xác.</p></div></main>;
 
   const copyLink = async () => {
-    await navigator.clipboard.writeText(window.location.href);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopyFailed(false);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopyFailed(true);
+    }
   };
 
   return <main className="public-report-page">
@@ -67,6 +73,7 @@ export default function PublicReportPage() {
         <button className="primary" onClick={() => window.print()}>In / Lưu PDF</button>
       </div>
     </header>
+    {copyFailed && <div className="print-hide"><label>Link báo cáo <input readOnly value={typeof window !== "undefined" ? window.location.href : ""} onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()} /></label></div>}
     <div className="public-report-wrap"><ReportBuilder data={payload.report.snapshot} settings={payload.settings} viewOnlyReport={payload.report} /></div>
   </main>;
 }

@@ -215,9 +215,22 @@ function formatReportCell(columnKey: string, rawValue: unknown, baseDomain = "")
   return value;
 }
 
-function Table({ rows, columns, baseDomain = "" }: { rows: Row[]; columns: { key: string; label: string }[]; baseDomain?: string }) {
+function Table({ rows, columns, baseDomain = "", showIndex = false }: { rows: Row[]; columns: { key: string; label: string }[]; baseDomain?: string; showIndex?: boolean }) {
+  const [page, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(rows.length / 10));
+  const currentPage = Math.min(page, pageCount);
   if (!rows.length) return null;
-  return <div className="report-table-wrap"><table className="report-table"><thead><tr>{columns.map(column => <th key={column.key}>{column.label}</th>)}</tr></thead><tbody>{rows.map(row => <tr key={row.id}>{columns.map(column => <td key={column.key}>{formatReportCell(column.key, row[column.key], baseDomain)}</td>)}</tr>)}</tbody></table></div>;
+
+  return <div className="report-table-wrap">
+    <table className="report-table">
+      <thead><tr>{showIndex && <th>STT</th>}{columns.map(column => <th key={column.key}>{column.label}</th>)}</tr></thead>
+      <tbody>{rows.map((row, index) => <tr key={row.id} className={index < (currentPage - 1) * 10 || index >= currentPage * 10 ? "report-row-off-page" : undefined}>{showIndex && <td>{index + 1}</td>}{columns.map(column => <td key={column.key}>{formatReportCell(column.key, row[column.key], baseDomain)}</td>)}</tr>)}</tbody>
+    </table>
+    {pageCount > 1 && <nav className="pagination print-hide" aria-label="Chuyển trang bảng báo cáo">
+      <span>Hiển thị {(currentPage - 1) * 10 + 1}–{Math.min(currentPage * 10, rows.length)} / {rows.length}</span>
+      <div><button className="secondary" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>← Trước</button><b>Trang {currentPage} / {pageCount}</b><button className="secondary" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Sau →</button></div>
+    </nav>}
+  </div>;
 }
 
 function EvidenceGallery({ rows }: { rows: Row[] }) {
@@ -365,6 +378,7 @@ export default function ReportBuilder({ data, settings, savedReports = [], onSav
   const [activeZoomImage, setActiveZoomImage] = useState<{ url: string; title: string } | null>(null);
   const [openingReportId, setOpeningReportId] = useState("");
   const [previewReport, setPreviewReport] = useState<SavedSeoReport | null>(null);
+  const [shareUrl, setShareUrl] = useState("");
   const [editingId, setEditingId] = useState(viewOnlyReport?.id || "");
   const [createdAt, setCreatedAt] = useState(viewOnlyReport?.createdAt || new Date().toISOString());
   const liveSnapshot = useMemo(() => rangeData(data, from, to), [data, from, to]);
@@ -863,7 +877,7 @@ export default function ReportBuilder({ data, settings, savedReports = [], onSav
     const report: SavedSeoReport = { id: editingId || uid(), title: title.trim() || "Báo cáo SEO", from, to, author: author.trim() || settings.owner, createdAt: editingId ? createdAt : now, updatedAt: now, sections: normalizeSections(sections), summary, monthlyReview, nextPlan, notes, snapshot, comparisonSnapshot: priorSnapshot, comparisonReport, kpiTargets, previousVersionId, signatures, gscImages, analyticsImages, shareToken: existing?.shareToken, publishedAt: existing?.shareToken ? now : existing?.publishedAt };
     const next = editingId ? savedReports.map(item => item.id === editingId ? report : item) : [report, ...savedReports];
     if (report.shareToken) {
-      const payload: PublicSeoReportPayload = { report: { ...report, publishedAt: now }, settings };
+      const payload: PublicSeoReportPayload = { report: { ...report, publishedAt: now }, settings: { name: settings.name, domain: settings.domain, owner: settings.owner, email: settings.email, timezone: settings.timezone } };
       try { localStorage.setItem(`seo-public-report-${report.shareToken}`, JSON.stringify(payload)); } catch { /* Cloud sync remains available when local storage is full. */ }
       if (supabaseConfigured && supabase && projectId) await supabase.from("public_report_shares").upsert({ site_id: projectId, share_token: report.shareToken, payload, updated_at: now }, { onConflict: "share_token" });
     }
@@ -886,16 +900,16 @@ export default function ReportBuilder({ data, settings, savedReports = [], onSav
   };
   const publishReport = async (source: SavedSeoReport, copyOnly = false) => {
     if (openingReportId) return;
-    if (!copyOnly) setOpeningReportId(source.id);
+    setOpeningReportId(source.id);
     const shareToken = source.shareToken || crypto.randomUUID().replaceAll("-", "");
     const published: SavedSeoReport = { ...source, shareToken, publishedAt: new Date().toISOString() };
-    const payload: PublicSeoReportPayload = { report: published, settings };
+    const payload: PublicSeoReportPayload = { report: published, settings: { name: settings.name, domain: settings.domain, owner: settings.owner, email: settings.email, timezone: settings.timezone } };
     let localPublished = false;
     try {
       localStorage.setItem(`seo-public-report-${shareToken}`, JSON.stringify(payload));
       localPublished = true;
     } catch {
-      notify("Bộ nhớ trình duyệt không đủ để mở báo cáo; đang thử tải bản cloud");
+      // The cloud copy can still be published when local storage is full.
     }
     let cloudPublished = false;
     try {
@@ -912,11 +926,23 @@ export default function ReportBuilder({ data, settings, savedReports = [], onSav
       notify("Không thể lưu bản chia sẻ. Hãy kiểm tra kết nối cloud và thử lại.");
       return;
     }
+    if (copyOnly && supabaseConfigured && !cloudPublished) {
+      setOpeningReportId("");
+      notify("Không thể lưu link chia sẻ lên cloud. Hãy kiểm tra kết nối và thử lại.");
+      return;
+    }
     onSaveReports(savedReports.map(report => report.id === source.id ? published : report));
     const url = `${window.location.origin}/report/${shareToken}`;
     if (copyOnly) {
-      await navigator.clipboard.writeText(url);
-      notify(cloudPublished ? "Đã sao chép link công khai gửi khách" : "Đã sao chép link; cần bật cloud để khách mở trên thiết bị khác");
+      setShareUrl(url);
+      try {
+        await navigator.clipboard.writeText(url);
+        notify(cloudPublished ? "Đã sao chép link công khai gửi khách" : "Đã sao chép link trên thiết bị này");
+      } catch {
+        notify("Trình duyệt chưa cho phép sao chép. Hãy chọn và sao chép link hiển thị.");
+      } finally {
+        setOpeningReportId("");
+      }
     } else if (localPublished || cloudPublished) {
       window.location.assign(url);
     } else {
@@ -1228,7 +1254,7 @@ export default function ReportBuilder({ data, settings, savedReports = [], onSav
     if (section.key === "audits") return wrapper(<><Table rows={snapshot.audits || []} columns={[{ key: "issue", label: "Hạng mục" }, { key: "url", label: "URL" }, { key: "severity", label: "Mức độ" }, { key: "owner", label: "Xử lý" }, { key: "completed", label: "Hoàn tất" }, { key: "status", label: "Trạng thái" }]} baseDomain={settings.domain} /><BeforeAfterGallery rows={snapshot.audits || []} /></>);
     if (section.key === "indexing") return wrapper(<Table rows={snapshot.indexing || []} columns={[{ key: "url", label: "URL" }, { key: "type", label: "Loại" }, { key: "status", label: "Trạng thái" }, { key: "checked", label: "Kiểm tra" }, { key: "reason", label: "Lý do" }, { key: "action", label: "Hành động" }]} baseDomain={settings.domain} />);
     if (section.key === "backlinks") return wrapper(<Table rows={snapshot.backlinks || []} columns={[{ key: "domain", label: "Domain" }, { key: "targetUrl", label: "URL đích" }, { key: "anchor", label: "Anchor" }, { key: "owner", label: "Phụ trách" }, { key: "placed", label: "Ngày đặt" }, { key: "status", label: "Trạng thái" }]} baseDomain={settings.domain} />);
-    if (section.key === "entities") return wrapper(<><p>Danh sách hồ sơ tại thời điểm lưu báo cáo.</p><Table rows={entityRows} columns={[{ key: "name", label: "Hồ sơ" }, { key: "platform", label: "Nền tảng" }, { key: "url", label: "URL" }, { key: "verified", label: "Xác minh" }, { key: "indexed", label: "Index" }]} baseDomain={settings.domain} /></>);
+    if (section.key === "entities") return wrapper(<><p>Danh sách hồ sơ tại thời điểm lưu báo cáo.</p><Table rows={entityRows} showIndex columns={[{ key: "name", label: "Hồ sơ" }, { key: "platform", label: "Nền tảng" }, { key: "url", label: "URL" }, { key: "verified", label: "Xác minh" }, { key: "indexed", label: "Index" }]} baseDomain={settings.domain} /></>);
     if (section.key === "expenses") return wrapper(<><Table rows={snapshot.expenses || []} columns={[{ key: "date", label: "Ngày" }, { key: "category", label: "Hạng mục" }, { key: "description", label: "Nội dung" }, { key: "vendor", label: "Nhà cung cấp" }, { key: "amount", label: "Số tiền" }, { key: "status", label: "Trạng thái" }]} baseDomain={settings.domain} /><p className="report-total">Tổng chi phí: <b>{formatMoney((snapshot.expenses || []).reduce((sum, row) => sum + asNumber(row.amount), 0))}</b></p></>);
     if (section.key === "monthlyReview") return wrapper(<ReportNarrative text={monthlyReview} placeholder="Chưa có nhận xét tháng này." />);
     if (section.key === "nextPlan") return wrapper(<ReportNarrative text={nextPlan} placeholder="Chưa có kế hoạch tháng tới." />);
@@ -1339,8 +1365,9 @@ export default function ReportBuilder({ data, settings, savedReports = [], onSav
   if (mode === "list") return <div className="report-builder">
     <section className="page-heading"><div><p className="eyebrow">SEO REPORT LIBRARY</p><h2>Báo cáo SEO</h2><p className="muted">Quản lý các báo cáo đã tạo, mở trang xem hoặc sao chép đường dẫn gửi khách hàng.</p></div><button className="primary" onClick={newReport}>＋ Tạo báo cáo mới</button></section>
     <MonthPicker month={selectedMonth} onChange={onMonthChange} />
+    {shareUrl && <div className="period-notice"><label>Link báo cáo <input aria-label="Link báo cáo" readOnly value={shareUrl} onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()} /></label></div>}
     {comparisonPicker}<div className="panel kpi-live-panel"><MetricStrip metrics={compareReportSnapshots(reportRange(data, monthPeriod(selectedMonth)), comparisonReport ? priorSnapshot : undefined)} label="Các chỉ số chính" showComparison={Boolean(comparisonReport)} /></div>
-    {savedReports.length ? <section className="report-library">{savedReports.map(report => <article className="report-library-card" key={report.id}><div className="report-library-icon">SEO</div><div className="report-library-copy"><span className={report.shareToken ? "report-publish-status published" : "report-publish-status"}>{report.shareToken ? "Đã có link chia sẻ" : "Bản nội bộ"}</span><h3>{report.title}</h3><p>{formatDate(report.from)} – {formatDate(report.to)}</p><small>Người lập: {report.author} · Cập nhật {formatDateTime(report.updatedAt, settings.timezone)}</small></div><div className="report-library-actions"><button className="primary" disabled={openingReportId === report.id} onClick={() => setPreviewReport(report)}>{openingReportId === report.id ? "Đang mở…" : "Xem"}</button><button className="secondary" onClick={() => loadReport(report)}>Sửa</button><button className="secondary" onClick={() => void publishReport(report, true)}>Sao chép link</button><button className="danger-button" onClick={() => void deleteReport(report.id)}>Xóa</button></div></article>)}</section> : <section className="report-library-empty panel"><div className="report-library-icon">SEO</div><h3>Chưa có báo cáo nào</h3><p>Tạo báo cáo đầu tiên, chọn nội dung cần hiển thị rồi lưu lại để xem hoặc gửi khách hàng.</p><button className="primary" onClick={newReport}>Tạo báo cáo đầu tiên</button></section>}
+    {savedReports.length ? <section className="report-library">{savedReports.map(report => <article className="report-library-card" key={report.id}><div className="report-library-icon">SEO</div><div className="report-library-copy"><span className={report.shareToken ? "report-publish-status published" : "report-publish-status"}>{report.shareToken ? "Đã có link chia sẻ" : "Bản nội bộ"}</span><h3>{report.title}</h3><p>{formatDate(report.from)} – {formatDate(report.to)}</p><small>Người lập: {report.author} · Cập nhật {formatDateTime(report.updatedAt, settings.timezone)}</small></div><div className="report-library-actions"><button className="primary" disabled={openingReportId === report.id} onClick={() => setPreviewReport(report)}>{openingReportId === report.id ? "Đang mở…" : "Xem"}</button><button className="secondary" onClick={() => loadReport(report)}>Sửa</button><button className="secondary" disabled={Boolean(openingReportId)} onClick={() => void publishReport(report, true)}>{openingReportId === report.id ? "Đang tạo link…" : "Sao chép link"}</button><button className="danger-button" onClick={() => void deleteReport(report.id)}>Xóa</button></div></article>)}</section> : <section className="report-library-empty panel"><div className="report-library-icon">SEO</div><h3>Chưa có báo cáo nào</h3><p>Tạo báo cáo đầu tiên, chọn nội dung cần hiển thị rồi lưu lại để xem hoặc gửi khách hàng.</p><button className="primary" onClick={newReport}>Tạo báo cáo đầu tiên</button></section>}
   </div>;
 
   return <div className="report-builder">
